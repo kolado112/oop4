@@ -1,0 +1,259 @@
+from dataclasses import dataclass, field
+import sys
+import os
+import json
+from PyQt6 import uic
+from PyQt6.QtCore import *
+from PyQt6.QtGui import *
+from PyQt6.QtWidgets import *
+
+@dataclass
+class DrawEssentials:
+    pen_color: QColor = field(default_factory=lambda: QColor(1, 1, 1))
+    brush_color: QColor = field(default_factory=lambda: QColor(120, 170, 100, 80))
+    pen_width: int = 2
+    radius: int = 5
+
+class DrawSettings(QObject):   # убираем наследование от DrawEssentials — используем composition
+    penColorChanged   = pyqtSignal(QColor)
+    brushColorChanged = pyqtSignal(QColor)
+    penWidthChanged   = pyqtSignal(int)
+    toolChanged       = pyqtSignal(str)
+    radiusChanged     = pyqtSignal(int)
+    # csize = pyqtSignal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        # хранить dataclass как внутренний объект
+        self._ess = DrawEssentials()
+
+        self.__tool = None
+        self.__csize = (None, None)
+
+    # --- делегируем свойства на self._ess ---
+    @property
+    def ess(self): return self._ess
+
+    @property
+    def pen_color(self): return self._ess.pen_color
+    @pen_color.setter
+    def pen_color(self, color: QColor):
+        if isinstance(color, QColor) and color.isValid() and color != self._ess.pen_color:
+            self._ess.pen_color = color
+            print(f"Pen color changed to {color.name()}")
+            self.penColorChanged.emit(color)
+
+    @property
+    def brush_color(self): return self._ess.brush_color
+    @brush_color.setter
+    def brush_color(self, color: QColor):
+        if isinstance(color, QColor) and color.isValid() and color != self._ess.brush_color:
+            self._ess.brush_color = color
+            print(f"Brush color changed to {color.name()}")
+            self.brushColorChanged.emit(color)
+
+    @property
+    def pen_width(self): return self._ess.pen_width
+    @pen_width.setter
+    def pen_width(self, width: int):
+        if width != self._ess.pen_width:
+            self._ess.pen_width = width
+            print(f"Pen width changed to {width}")
+            self.penWidthChanged.emit(width)
+
+    @property
+    def radius(self): return self._ess.radius
+    @radius.setter
+    def radius(self, r: int):
+        if r != self._ess.radius:
+            self._ess.radius = r
+            print(f"Radius changed to {r}")
+            self.radiusChanged.emit(r)
+
+    @property
+    def tool(self): return self.__tool
+    @tool.setter
+    def tool(self, t: str):
+        if t != self.__tool:
+            self.__tool = t
+            print(f"Tool changed to {t}")
+            self.toolChanged.emit(t)
+
+    @property
+    def csize(self): return self.__csize
+    @csize.setter
+    def csize(self, csize: tuple):
+        if csize != self.__csize:
+            self.__csize = csize
+            print(f"Canvas csize changed to {csize}")
+            # при необходимости добавить сигнал для размера холста
+
+    def broadcast(self):
+        """Отправить текущее состояние всем подписчикам UI один раз."""
+        self.penColorChanged.emit(self._ess.pen_color)
+        self.brushColorChanged.emit(self._ess.brush_color)
+        self.penWidthChanged.emit(self._ess.pen_width)
+        self.toolChanged.emit(self.__tool)
+        self.radiusChanged.emit(self._ess.radius)
+
+class FigureStorage:
+    def __init__(self):
+        self.__figures = []
+
+    def add(self, figure):
+        self.__figures.append(figure)
+
+    def get_all(self):
+        return self.__figures
+
+    def clear(self):
+        self.__figures.clear()
+
+class BasePoint(QObject):
+    def __init__(self, x: int, y: int, ess: DrawEssentials | None = None):
+        super().__init__()
+        self.__x = x
+        self.__y = y
+        # если ess не передан — создаём свой экземпляр, чтобы не делиться mutable объектом
+        self._ess = ess if isinstance(ess, DrawEssentials) else DrawEssentials()
+
+    @property
+    def x(self): return self.__x
+    @property
+    def y(self): return self.__y
+
+    @property
+    def ess(self): return self._ess
+    @ess.setter
+    def ess(self, value: DrawEssentials):
+        if isinstance(value, DrawEssentials):
+            self._ess = value
+
+    @x.setter
+    def x(self, value):
+        old = self.__x
+        self.__x = value
+        if old != self.__x:
+            print(f"X changed from {old} to {self.__x}")
+
+    @y.setter
+    def y(self, value):
+        old = self.__y
+        self.__y = value
+        if old != self.__y:
+            print(f"Y changed from {old} to {self.__y}")
+
+    def draw(self, painter: QPainter):
+        pen = QPen(self._ess.pen_color, self._ess.pen_width)
+        brush = QBrush(self._ess.brush_color)
+        painter.setPen(pen)
+        painter.setBrush(brush)
+        r = self._ess.radius
+
+        painter.drawEllipse(QPoint(self.__x, self.__y), r, r)
+
+    
+
+    # def __placeConstraint(self, value):
+    #     #ограничения на выход за границы контейнера рисования в окне
+
+
+
+class DrawWidgetClass(QWidget):
+    def __init__(self, storage: FigureStorage | None = None, settings: DrawSettings | None = None, *args, **kwargs):
+        # uic.instantiate может вызывать ctor как DrawWidgetClass(parent)
+        # поэтому принимаем *args/**kwargs и передаём их в QWidget
+        super().__init__(*args, **kwargs)
+        # storage/settings могут быть привязаны позже из Main после loadUi
+        # корректно включаем заполнение фона и стиль
+        self.setAutoFillBackground(True)
+        # чтобы styleSheet применялся к фону, включаем WA_StyledBackground
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("background-color: white;")
+        self.storage = storage
+        self.settings = settings
+        self.setMouseTracking(True)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self.storage:
+            for fig in self.storage.get_all():
+                fig.draw(painter)
+        # super().paintEvent(event)  # для QWidget можно не звать
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            p = event.position().toPoint()
+            ess = self.settings.ess if getattr(self, "settings", None) else None
+            if self.storage is not None:
+                self.storage.add(BasePoint(p.x(), p.y(), ess))
+            self.update()              # перерисовываем сам холст
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        uic.loadUi("main.ui", self)
+        self.setWindowTitle("Paint")
+
+        #----------------------------------------------- Панель настроек
+        self.settings = DrawSettings()
+        print("Initial settings:", self.settings.radius)
+
+        # ======  settings -> UI
+        self.settings.penColorChanged.connect(
+            lambda c: self.outlinecolor.setStyleSheet(f"background-color: {c.name()}"))
+        self.settings.brushColorChanged.connect(
+            lambda c: self.innercolor.setStyleSheet(f"background-color: {c.name()}"))
+        self.settings.penWidthChanged.connect(self.pen_width.setValue)
+        self.settings.toolChanged.connect(lambda name: getattr(self, name).setChecked(True)
+                                          if hasattr(self, name) else None)
+        self.settings.radiusChanged.connect(self.spinBox_radius.setValue)
+
+        # разовое обновление UI
+        self.settings.broadcast()
+
+        # ======  UI -> settings
+        self.pen_width.valueChanged.connect(lambda v: setattr(self.settings, "pen_width", v))
+        self.pushButton_outlinecolor.clicked.connect(
+            lambda: setattr(self.settings, "pen_color",
+                            QColorDialog.getColor(self.settings.pen_color, self)))
+        self.pushButton_innercolor.clicked.connect(
+            lambda: setattr(self.settings, "brush_color",
+                            QColorDialog.getColor(self.settings.brush_color, self)))
+        self.spinBox_radius.valueChanged.connect(lambda v: setattr(self.settings, "radius", v))
+        
+        for name in ["circle","ellipse","line","rectangle","square","triangle","point"]:
+            btn = getattr(self, name, None)
+            if btn:
+                btn.setCheckable(True); btn.setAutoExclusive(True)
+                btn.clicked.connect(lambda checked, n=name: setattr(self.settings, "tool", n))
+        
+        #----------------------------------------------- Панель рисования
+        self.storage = FigureStorage()
+        self.DrawWidget = DrawWidgetClass(self.storage, self.settings, parent=self)
+
+        self.show()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Размер холста только после show:
+        if self.DrawWidget:
+            self.settings.csize = self.DrawWidget.size()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.DrawWidget:
+            self.settings.csize = self.DrawWidget.size()
+
+
+
+
+if __name__ == "__main__":
+
+    app = QApplication(sys.argv)
+    window = Main()
+    sys.exit(app.exec())
